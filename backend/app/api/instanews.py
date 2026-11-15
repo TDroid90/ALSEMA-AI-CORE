@@ -10,7 +10,7 @@ import httpx
 from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +45,8 @@ router = APIRouter(prefix="/api/v1/instanews", tags=["instanews"])
 ALLOWED_IMAGE_HOSTS = {"35.208.173.60", "instanews.news", "www.instanews.news", "drive.google.com", "lh3.googleusercontent.com"}
 ACTIVE_PUBLICATION_STATUSES = {"queued", "uploading", "processing", "ready", "publishing"}
 MAX_PUBLICATION_ATTEMPTS = 4
+STORY_STREAM_IMAGE_URL = "https://www.instanews.news/story-ads/stream.png"
+STORY_AD_IMAGE_URL = "https://www.instanews.news/story-ads/publicita.png"
 
 
 def _allowed_host(hostname: str) -> bool:
@@ -129,8 +131,10 @@ async def _instanews_account(
     return cast(FacebookAccount | InstagramAccount | None, result)
 
 
-def _target_payload(publication: FacebookPublication | InstagramPublication | None) -> dict[str, object]:
+def _target_payload(publication: FacebookPublication | InstagramPublication | None, *, skipped: bool = False) -> dict[str, object]:
     if publication is None:
+        if skipped:
+            return {"status": "skipped", "external_id": None, "permalink": None, "error": None, "published_at": None}
         return {"status": "pending", "external_id": None, "permalink": None, "error": None, "published_at": None}
     external_id = publication.post_id if isinstance(publication, FacebookPublication) else publication.media_id
     permalink = None
@@ -158,9 +162,15 @@ async def _serialize_dispatch(session: AsyncSession, dispatch: InstaNewsSocialDi
     instagram = await session.get(InstagramPublication, dispatch.instagram_publication_id) if dispatch.instagram_publication_id else None
     facebook_story = await session.get(FacebookPublication, dispatch.facebook_story_publication_id) if dispatch.facebook_story_publication_id else None
     instagram_story = await session.get(InstagramPublication, dispatch.instagram_story_publication_id) if dispatch.instagram_story_publication_id else None
-    targets = [_target_payload(facebook), _target_payload(instagram), _target_payload(facebook_story), _target_payload(instagram_story)]
+    story_skipped = dispatch.story_image_url is None
+    targets = [
+        _target_payload(facebook),
+        _target_payload(instagram),
+        _target_payload(facebook_story, skipped=story_skipped),
+        _target_payload(instagram_story, skipped=story_skipped),
+    ]
     statuses = [str(target["status"]) for target in targets]
-    if all(status == "published" for status in statuses):
+    if all(status in {"published", "skipped"} for status in statuses):
         dispatch.status, dispatch.error = "published", None
     elif "published" in statuses and "failed" in statuses:
         dispatch.status, dispatch.error = "partial", "Una plataforma no pudo publicar."
@@ -332,12 +342,18 @@ async def publish_instanews_social(
         dispatch.status = "queued"
         dispatch.error = None
     else:
+        existing_count = await session.scalar(select(func.count()).select_from(InstaNewsSocialDispatch)) or 0
+        story_image_url = (
+            STORY_STREAM_IMAGE_URL if (existing_count + 1) % 10 == 5
+            else STORY_AD_IMAGE_URL if (existing_count + 1) % 10 == 0
+            else None
+        )
         dispatch = InstaNewsSocialDispatch(
             news_id=payload.news_id,
             title=payload.title,
             caption=payload.caption,
             feed_image_url=str(payload.feed_image_url),
-            story_image_url=str(payload.story_image_url),
+            story_image_url=story_image_url,
             status="queued",
             attempts=1,
         )
@@ -391,13 +407,13 @@ async def publish_instanews_social(
         dispatch.instagram_publication_id = ig_publication.id
         jobs.append(("prepare_instagram_media", task, ig_publication))
 
-    if previous_facebook_story is None or previous_facebook_story.status == "failed":
+    if dispatch.story_image_url and (previous_facebook_story is None or previous_facebook_story.status == "failed"):
         fb_story_publication = FacebookPublication(
             account_id=facebook_account.id,
             requested_by_user_id=user.id,
             placement="story",
             caption=payload.caption,
-            image_url=str(payload.story_image_url),
+            image_url=dispatch.story_image_url,
             status="queued",
         )
         task = Task(type="facebook.media.prepare", owner_user_id=user.id, status="queued", progress_total=2, progress_message="Historia INSTANEWS en cola")
@@ -407,13 +423,13 @@ async def publish_instanews_social(
         dispatch.facebook_story_publication_id = fb_story_publication.id
         jobs.append(("prepare_facebook_media", task, fb_story_publication))
 
-    if previous_instagram_story is None or previous_instagram_story.status == "failed":
+    if dispatch.story_image_url and (previous_instagram_story is None or previous_instagram_story.status == "failed"):
         ig_story_publication = InstagramPublication(
             account_id=instagram_account.id,
             requested_by_user_id=user.id,
             placement="story",
             caption=payload.caption,
-            image_url=str(payload.story_image_url),
+            image_url=dispatch.story_image_url,
             status="queued",
         )
         task = Task(type="instagram.media.prepare", owner_user_id=user.id, status="queued", progress_total=3, progress_message="Historia INSTANEWS en cola")

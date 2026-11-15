@@ -33,4 +33,4 @@ class InstaNewsSocialPublishRequest(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     caption: str = Field(min_length=1, max_length=5000)
     feed_image_url: HttpUrl
-    story_image_url: HttpUrl
+    story_image_url: HttpUrl | None
