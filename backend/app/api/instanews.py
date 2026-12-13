@@ -2,6 +2,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import os
 import socket
 from typing import Any, cast, overload
 from urllib.parse import urlparse
@@ -49,6 +50,15 @@ STORY_STREAM_IMAGE_URL = "https://www.instanews.news/story-ads/stream.png"
 STORY_AD_IMAGE_URL = "https://www.instanews.news/story-ads/publicita.png"
 
 
+def _fetch_headers(hostname: str) -> dict[str, str]:
+    headers = {"User-Agent": "ALSEMA-INSTANEWS/1.0"}
+    token = os.getenv("INSTANEWS_BYPASS_TOKEN")
+    # El secreto del firewall de Vercel solo viaja a nuestro sitio, nunca a un host de terceros.
+    if token and hostname.casefold() in {"instanews.news", "www.instanews.news"}:
+        headers["x-instanews-bypass"] = token
+    return headers
+
+
 def _allowed_host(hostname: str) -> bool:
     host = hostname.casefold().strip(".")
     if host in ALLOWED_IMAGE_HOSTS or host.endswith(".public.blob.vercel-storage.com"):
@@ -72,7 +82,7 @@ async def _fetch_image(url: str) -> bytes:
                 raise HTTPException(status_code=422, detail="No se pudo resolver la imagen.") from exc
             if parsed.hostname != "35.208.173.60" and any(ipaddress.ip_address(address).is_private for address in addresses):
                 raise HTTPException(status_code=422, detail="La imagen resuelve a una red privada.")
-            response = await client.get(current, headers={"User-Agent": "ALSEMA-INSTANEWS/1.0"})
+            response = await client.get(current, headers=_fetch_headers(parsed.hostname))
             if response.status_code in {301, 302, 303, 307, 308}:
                 location = response.headers.get("location")
                 if not location:
