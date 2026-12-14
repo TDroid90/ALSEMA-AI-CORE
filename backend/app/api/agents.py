@@ -56,6 +56,9 @@ def build_ollama_chat_body(version: AgentVersion, user_input: str) -> dict[str, 
         "stream": False,
         "options": {"temperature": float(version.temperature)},
     }
+    # Con los 4096 por defecto no entran la gacetilla completa y la reescritura; 10000 usa ~8.7 de 12 GB.
+    if version.model == "qwen3:8b":
+        body["options"]["num_ctx"] = 10000
     if version.output_schema_json:
         body["format"] = json.loads(version.output_schema_json)
         body["think"] = False

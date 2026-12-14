@@ -33,4 +33,5 @@ def test_structured_agent_passes_schema_to_ollama() -> None:
 
     assert body["format"] == schema
     assert body["think"] is False
+    assert body["options"]["num_ctx"] == 10000
     assert body["stream"] is False
